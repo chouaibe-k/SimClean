@@ -27,9 +27,11 @@ object AppUpdater {
 
     suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
         try {
-            val conn = (URL(VERSION_JSON_URL).openConnection() as HttpURLConnection).apply {
+            val url = "$VERSION_JSON_URL?t=${System.currentTimeMillis()}"
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 6000
                 readTimeout = 6000
+                useCaches = false
                 requestMethod = "GET"
             }
             if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null

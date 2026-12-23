@@ -5,7 +5,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import rikka.shizuku.Shizuku
@@ -21,6 +23,8 @@ object StatusBarManager {
 
     const val ICON_BLACKLIST_KEY = "icon_blacklist"
     const val SLOT_MOBILE = "mobile"
+
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     val knownSlots = listOf(
         StatusBarSlot(
@@ -83,6 +87,10 @@ object StatusBarManager {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    fun canControlStatusBar(context: Context): Boolean {
+        return hasWriteSecureSettings(context) || (isShizukuRunning() && hasShizukuPermission())
+    }
+
     fun getRawBlacklist(context: Context): String {
         return Settings.Secure.getString(context.contentResolver, ICON_BLACKLIST_KEY).orEmpty()
     }
@@ -104,8 +112,12 @@ object StatusBarManager {
         return isSlotHidden(context, SLOT_MOBILE)
     }
 
-    fun setSlotHidden(context: Context, slot: String, hidden: Boolean): Boolean {
-        if (!hasWriteSecureSettings(context)) return false
+    fun setSlotHidden(
+        context: Context,
+        slot: String,
+        hidden: Boolean,
+        onDone: ((Boolean) -> Unit)? = null
+    ): Boolean {
         val current = getBlacklistedSlots(context).toMutableSet()
         if (hidden) {
             current.add(slot.trim())
@@ -113,24 +125,53 @@ object StatusBarManager {
             current.remove(slot.trim())
         }
         val newValue = current.joinToString(",")
-        return try {
-            Settings.Secure.putString(context.contentResolver, ICON_BLACKLIST_KEY, newValue)
-        } catch (_: SecurityException) {
-            false
-        }
+        return writeBlacklist(context, newValue, onDone)
     }
 
-    fun setMobileHidden(context: Context, hidden: Boolean): Boolean {
-        return setSlotHidden(context, SLOT_MOBILE, hidden)
+    fun setMobileHidden(
+        context: Context,
+        hidden: Boolean,
+        onDone: ((Boolean) -> Unit)? = null
+    ): Boolean {
+        return setSlotHidden(context, SLOT_MOBILE, hidden, onDone)
     }
 
-    fun resetAll(context: Context): Boolean {
-        if (!hasWriteSecureSettings(context)) return false
-        return try {
-            Settings.Secure.putString(context.contentResolver, ICON_BLACKLIST_KEY, "")
-        } catch (_: SecurityException) {
-            false
+    fun resetAll(
+        context: Context,
+        onDone: ((Boolean) -> Unit)? = null
+    ): Boolean {
+        return writeBlacklist(context, "", onDone)
+    }
+
+    private fun writeBlacklist(
+        context: Context,
+        newValue: String,
+        onDone: ((Boolean) -> Unit)? = null
+    ): Boolean {
+        if (hasWriteSecureSettings(context)) {
+            val ok = try {
+                Settings.Secure.putString(context.contentResolver, ICON_BLACKLIST_KEY, newValue)
+            } catch (_: SecurityException) {
+                false
+            }
+            onDone?.invoke(ok)
+            return ok
         }
+
+        if (isShizukuRunning() && hasShizukuPermission()) {
+            val cmd = if (newValue.isEmpty()) {
+                "settings delete secure $ICON_BLACKLIST_KEY"
+            } else {
+                "settings put secure $ICON_BLACKLIST_KEY '$newValue'"
+            }
+            runShizukuCommand(context, cmd) { code, _ ->
+                onDone?.invoke(code == 0)
+            }
+            return true
+        }
+
+        onDone?.invoke(false)
+        return false
     }
 
     fun isShizukuInstalled(context: Context): Boolean {
@@ -166,34 +207,60 @@ object StatusBarManager {
             onResult(false, "Shizuku is not running. Open Shizuku and start it first.")
             return
         }
+        val cmd =
+            "pm grant --user 0 ${context.packageName} android.permission.WRITE_SECURE_SETTINGS || " +
+                "pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS"
+
+        runShizukuCommand(context, cmd) { exitCode, output ->
+            if (hasWriteSecureSettings(context)) {
+                onResult(true, "Permission granted via Shizuku!")
+            } else if (isShizukuRunning() && hasShizukuPermission()) {
+                onResult(
+                    true,
+                    "Connected via Shizuku direct mode (pm grant returned $exitCode: $output)."
+                )
+            } else {
+                onResult(false, "Shizuku command failed ($exitCode): $output")
+            }
+        }
+    }
+
+    private fun runShizukuCommand(
+        context: Context,
+        command: String,
+        onComplete: (Int, String) -> Unit
+    ) {
         val args = Shizuku.UserServiceArgs(
             ComponentName(context.packageName, ShellUserService::class.java.name)
         )
             .daemon(false)
-            .processNameSuffix("shell_grant")
+            .processNameSuffix("shell_service")
             .debuggable(BuildConfig.DEBUG)
             .version(BuildConfig.VERSION_CODE)
 
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                val shell = IShellService.Stub.asInterface(service)
-                val exitCode = try {
-                    shell.runCommand(
-                        "pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS"
-                    )
+                var code = -1
+                var out = ""
+                try {
+                    val shell = IShellService.Stub.asInterface(service)
+                    val raw = shell.runCommandWithOutput(command).orEmpty()
+                    val sep = raw.indexOf('|')
+                    if (sep > 0) {
+                        code = raw.substring(0, sep).toIntOrNull() ?: -1
+                        out = raw.substring(sep + 1).trim()
+                    } else {
+                        out = raw
+                    }
                 } catch (e: Exception) {
-                    -1
+                    out = e.message ?: "Binder error"
                 } finally {
                     try {
                         Shizuku.unbindUserService(args, this, true)
                     } catch (_: Throwable) {
                     }
                 }
-                if (exitCode == 0 && hasWriteSecureSettings(context)) {
-                    onResult(true, "Permission granted via Shizuku!")
-                } else {
-                    onResult(false, "Shizuku command returned code $exitCode.")
-                }
+                mainHandler.post { onComplete(code, out) }
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {}
@@ -202,7 +269,9 @@ object StatusBarManager {
         try {
             Shizuku.bindUserService(args, connection)
         } catch (e: Throwable) {
-            onResult(false, e.message ?: "Failed to bind Shizuku service.")
+            mainHandler.post {
+                onComplete(-1, e.message ?: "Failed to bind Shizuku service.")
+            }
         }
     }
 }

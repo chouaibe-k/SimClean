@@ -1,2 +1,5 @@
 -keep class rikka.shizuku.** { *; }
 -dontwarn rikka.shizuku.**
+-keep class com.chouaibe.simclean.ShellUserService { *; }
+-keep class com.chouaibe.simclean.IShellService { *; }
+-keep class com.chouaibe.simclean.IShellService$** { *; }

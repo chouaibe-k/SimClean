@@ -122,7 +122,8 @@ fun SimCleanScreen() {
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var hasPermission by remember { mutableStateOf(StatusBarManager.hasWriteSecureSettings(context)) }
+    var hasPermission by remember { mutableStateOf(StatusBarManager.canControlStatusBar(context)) }
+    var hasSecureSettings by remember { mutableStateOf(StatusBarManager.hasWriteSecureSettings(context)) }
     var blacklistedSlots by remember { mutableStateOf(StatusBarManager.getBlacklistedSlots(context)) }
     var rawBlacklist by remember { mutableStateOf(StatusBarManager.getRawBlacklist(context)) }
     var shizukuInstalled by remember { mutableStateOf(StatusBarManager.isShizukuInstalled(context)) }
@@ -136,7 +137,8 @@ fun SimCleanScreen() {
     var downloadProgress by remember { mutableFloatStateOf(0f) }
 
     fun refreshState() {
-        hasPermission = StatusBarManager.hasWriteSecureSettings(context)
+        hasSecureSettings = StatusBarManager.hasWriteSecureSettings(context)
+        hasPermission = StatusBarManager.canControlStatusBar(context)
         blacklistedSlots = StatusBarManager.getBlacklistedSlots(context)
         rawBlacklist = StatusBarManager.getRawBlacklist(context)
         shizukuInstalled = StatusBarManager.isShizukuInstalled(context)
@@ -158,9 +160,16 @@ fun SimCleanScreen() {
         }
         lifecycleOwner.lifecycle.addObserver(observer)
 
+        val binderListener = Shizuku.OnBinderReceivedListener {
+            refreshState()
+        }
+        val binderDeadListener = Shizuku.OnBinderDeadListener {
+            refreshState()
+        }
         val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
             if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                StatusBarManager.grantWriteSecureSettingsViaShizuku(context) { ok, msg ->
+                statusMessage = "Connecting to Shizuku..."
+                StatusBarManager.grantWriteSecureSettingsViaShizuku(context) { _, msg ->
                     statusMessage = msg
                     refreshState()
                 }
@@ -169,6 +178,8 @@ fun SimCleanScreen() {
             }
         }
         try {
+            Shizuku.addBinderReceivedListenerSticky(binderListener)
+            Shizuku.addBinderDeadListener(binderDeadListener)
             Shizuku.addRequestPermissionResultListener(shizukuPermListener)
         } catch (_: Throwable) {
         }
@@ -176,6 +187,8 @@ fun SimCleanScreen() {
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             try {
+                Shizuku.removeBinderReceivedListener(binderListener)
+                Shizuku.removeBinderDeadListener(binderDeadListener)
                 Shizuku.removeRequestPermissionResultListener(shizukuPermListener)
             } catch (_: Throwable) {
             }
@@ -375,8 +388,10 @@ fun SimCleanScreen() {
                                                     ).show()
                                                 }
                                             } else if (!StatusBarManager.hasShizukuPermission()) {
+                                                statusMessage = "Requesting Shizuku permission..."
                                                 Shizuku.requestPermission(1001)
                                             } else {
+                                                statusMessage = "Connecting to Shizuku..."
                                                 StatusBarManager.grantWriteSecureSettingsViaShizuku(
                                                     context
                                                 ) { _, msg ->
@@ -478,7 +493,11 @@ fun SimCleanScreen() {
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "System status bar control active (both SIMs stay online)",
+                            text = if (hasSecureSettings) {
+                                "System status bar control active (both SIMs stay online)"
+                            } else {
+                                "Active via Shizuku (both SIMs stay online)"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium
                         )
@@ -551,8 +570,9 @@ fun SimCleanScreen() {
                             checked = isMobileHidden,
                             enabled = hasPermission,
                             onCheckedChange = { checked ->
-                                StatusBarManager.setMobileHidden(context, checked)
-                                refreshState()
+                                StatusBarManager.setMobileHidden(context, checked) {
+                                    refreshState()
+                                }
                             }
                         )
                     }
@@ -655,8 +675,9 @@ fun SimCleanScreen() {
                                 checked = checked,
                                 enabled = hasPermission,
                                 onCheckedChange = { hide ->
-                                    StatusBarManager.setSlotHidden(context, slot.key, hide)
-                                    refreshState()
+                                    StatusBarManager.setSlotHidden(context, slot.key, hide) {
+                                        refreshState()
+                                    }
                                 }
                             )
                         }
@@ -707,9 +728,10 @@ fun SimCleanScreen() {
                             onClick = {
                                 val trimmed = customSlot.trim()
                                 if (trimmed.isNotEmpty()) {
-                                    StatusBarManager.setSlotHidden(context, trimmed, true)
+                                    StatusBarManager.setSlotHidden(context, trimmed, true) {
+                                        refreshState()
+                                    }
                                     customSlot = ""
-                                    refreshState()
                                 }
                             },
                             enabled = hasPermission && customSlot.isNotBlank()
@@ -719,8 +741,9 @@ fun SimCleanScreen() {
                     }
                     TextButton(
                         onClick = {
-                            StatusBarManager.resetAll(context)
-                            refreshState()
+                            StatusBarManager.resetAll(context) {
+                                refreshState()
+                            }
                             Toast.makeText(context, "All status bar icons restored", Toast.LENGTH_SHORT).show()
                         },
                         enabled = hasPermission && blacklistedSlots.isNotEmpty(),

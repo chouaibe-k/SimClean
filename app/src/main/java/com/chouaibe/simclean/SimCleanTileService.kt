@@ -15,7 +15,7 @@ class SimCleanTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        if (!StatusBarManager.hasWriteSecureSettings(this)) {
+        if (!StatusBarManager.canControlStatusBar(this)) {
             val intent = Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -36,13 +36,15 @@ class SimCleanTileService : TileService() {
         }
 
         val currentlyHidden = StatusBarManager.isMobileHidden(this)
-        StatusBarManager.setMobileHidden(this, !currentlyHidden)
+        StatusBarManager.setMobileHidden(this, !currentlyHidden) {
+            refreshTile()
+        }
         refreshTile()
     }
 
     private fun refreshTile() {
         val tile = qsTile ?: return
-        val hasPerm = StatusBarManager.hasWriteSecureSettings(this)
+        val hasPerm = StatusBarManager.canControlStatusBar(this)
         val isHidden = StatusBarManager.isMobileHidden(this)
 
         tile.icon = Icon.createWithResource(this, R.drawable.ic_tile_simclean)
