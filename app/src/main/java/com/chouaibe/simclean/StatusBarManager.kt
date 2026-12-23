@@ -77,13 +77,16 @@ object StatusBarManager {
             key = "wifi",
             title = "Wi-Fi Icon",
             description = "Hides the Wi-Fi signal icon"
-        ),
-        StatusBarSlot(
-            key = "rotate",
-            title = "Rotation Lock / Phone Icon",
-            description = "Hides the vertical phone / portrait lock icon"
         )
     )
+
+data class SimSubscription(
+    val subId: Int,
+    val slotIndex: Int,
+    val displayName: String,
+    val isEmbedded: Boolean,
+    val isEnabled: Boolean
+)
 
     fun hasWriteSecureSettings(context: Context): Boolean {
         return ContextCompat.checkSelfPermission(
@@ -276,6 +279,116 @@ object StatusBarManager {
         } catch (e: Throwable) {
             mainHandler.post {
                 onComplete(-1, e.message ?: "Failed to bind Shizuku service.")
+            }
+        }
+    }
+
+    fun loadSimsViaShizuku(
+        context: Context,
+        onResult: (List<SimSubscription>) -> Unit
+    ) {
+        if (!isShizukuRunning() || !hasShizukuPermission()) {
+            mainHandler.post { onResult(emptyList()) }
+            return
+        }
+        runShizukuCommand(context, "dumpsys isub") { code, output ->
+            if (code != 0 || output.isBlank()) {
+                onResult(emptyList())
+                return@runShizukuCommand
+            }
+            val sims = parseDumpsysIsub(output)
+            onResult(sims)
+        }
+    }
+
+    private fun parseDumpsysIsub(output: String): List<SimSubscription> {
+        val byId = linkedMapOf<Int, SimSubscription>()
+        val idRegex = Regex("""\bid=(\d+)""")
+        val slotRegex = Regex("""\bsimSlotIndex=(-?\d+)""")
+        val nameRegex = Regex("""\bdisplayName=([^,\}\]]+)""")
+        val carrierRegex = Regex("""\bcarrierName=([^,\}\]]+)""")
+        val embeddedRegex = Regex("""\bisEmbedded=(true|false)""")
+        val uiccRegex = Regex("""\bareUiccApplicationsEnabled=(true|false)""")
+
+        for (line in output.lines()) {
+            if (!line.contains("simSlotIndex=")) continue
+            val id = idRegex.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+            val slot = slotRegex.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+            val rawName = nameRegex.find(line)?.groupValues?.get(1)?.trim()
+                ?.takeIf { it.isNotEmpty() && it != "null" }
+                ?: carrierRegex.find(line)?.groupValues?.get(1)?.trim()
+                    ?.takeIf { it.isNotEmpty() && it != "null" }
+                ?: "SIM ${if (slot >= 0) slot + 1 else id}"
+            val embedded = embeddedRegex.find(line)?.groupValues?.get(1) == "true"
+            val enabled = uiccRegex.find(line)?.groupValues?.get(1)?.let { it == "true" }
+                ?: (slot >= 0)
+
+            // Prefer lines from "All subscription info" / SubscriptionInfoEntity that have full fields
+            byId[id] = SimSubscription(
+                subId = id,
+                slotIndex = slot,
+                displayName = rawName,
+                isEmbedded = embedded,
+                isEnabled = enabled
+            )
+        }
+
+        return byId.values.sortedWith(
+            compareBy<SimSubscription> { if (it.slotIndex >= 0) it.slotIndex else 999 }
+                .thenBy { it.subId }
+        )
+    }
+
+    fun setSimEnabledViaShizuku(
+        context: Context,
+        subId: Int,
+        enabled: Boolean,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        if (!isShizukuRunning() || !hasShizukuPermission()) {
+            mainHandler.post { onResult(false, "Shizuku is not running or not authorized.") }
+            return
+        }
+        val args = Shizuku.UserServiceArgs(
+            ComponentName(context.packageName, ShellUserService::class.java.name)
+        )
+            .daemon(false)
+            .processNameSuffix("sim_toggle")
+            .debuggable(BuildConfig.DEBUG)
+            .version(BuildConfig.VERSION_CODE)
+
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                var ok = false
+                var msg = ""
+                try {
+                    val shell = IShellService.Stub.asInterface(service)
+                    val res = shell.setSimEnabled(subId, enabled).orEmpty()
+                    if (res.startsWith("OK")) {
+                        ok = true
+                        msg = if (enabled) "SIM enabled" else "SIM hidden & disabled"
+                    } else {
+                        msg = res.removePrefix("ERR|")
+                    }
+                } catch (e: Exception) {
+                    msg = e.message ?: "Binder error"
+                } finally {
+                    try {
+                        Shizuku.unbindUserService(args, this, true)
+                    } catch (_: Throwable) {
+                    }
+                }
+                mainHandler.post { onResult(ok, msg) }
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {}
+        }
+
+        try {
+            Shizuku.bindUserService(args, connection)
+        } catch (e: Throwable) {
+            mainHandler.post {
+                onResult(false, e.message ?: "Failed to bind Shizuku service.")
             }
         }
     }

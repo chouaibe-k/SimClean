@@ -1,6 +1,6 @@
 {
-  "versionCode": 3,
-  "versionName": "1.0.2",
-  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/SimClean/main/releases/SimClean-v1.0.2.apk",
-  "releaseNotes": "Added Rotation Lock (phone outline) icon toggle and automatic background update download on launch."
+  "versionCode": 4,
+  "versionName": "1.1.0",
+  "apkUrl": "https://raw.githubusercontent.com/chouaibe-k/SimClean/main/releases/SimClean-v1.1.0.apk",
+  "releaseNotes": "Added individual SIM 1 / SIM 2 On-Off toggles via Shizuku so you can choose which SIM to hide, and removed the Rotation Lock option."
 }

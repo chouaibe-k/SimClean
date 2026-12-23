@@ -1,5 +1,6 @@
 package com.chouaibe.simclean
 
+import android.os.IBinder
 import kotlin.system.exitProcess
 
 class ShellUserService : IShellService.Stub() {
@@ -26,6 +27,35 @@ class ShellUserService : IShellService.Stub() {
             "$code|$out"
         } catch (e: Exception) {
             "-1|${e.message}"
+        }
+    }
+
+    override fun setSimEnabled(subId: Int, enabled: Boolean): String {
+        return try {
+            val smClass = Class.forName("android.os.ServiceManager")
+            val getService = smClass.getMethod("getService", String::class.java)
+            val binder = getService.invoke(null, "isub") as? IBinder
+                ?: return "ERR|isub service unavailable"
+
+            val stubClass = Class.forName("com.android.internal.telephony.ISub\$Stub")
+            val asInterface = stubClass.getMethod("asInterface", IBinder::class.java)
+            val iSub = asInterface.invoke(null, binder)
+                ?: return "ERR|Failed to bind ISub"
+
+            val method = iSub.javaClass.methods.firstOrNull {
+                it.name == "setUiccApplicationsEnabled"
+            } ?: return "ERR|setUiccApplicationsEnabled not found"
+
+            val params = method.parameterTypes
+            when (params.size) {
+                2 -> method.invoke(iSub, enabled, subId)
+                3 -> method.invoke(iSub, enabled, subId, "com.android.shell")
+                else -> return "ERR|Unsupported signature (${params.size} args)"
+            }
+            "OK|"
+        } catch (e: Throwable) {
+            val cause = e.cause ?: e
+            "ERR|${cause.javaClass.simpleName}: ${cause.message}"
         }
     }
 }

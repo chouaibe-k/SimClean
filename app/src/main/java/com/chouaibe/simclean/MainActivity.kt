@@ -131,6 +131,8 @@ fun SimCleanScreen() {
 
     var customSlot by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var simList by remember { mutableStateOf<List<StatusBarManager.SimSubscription>>(emptyList()) }
+    var simTogglingId by remember { mutableStateOf<Int?>(null) }
 
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var isDownloadingUpdate by remember { mutableStateOf(false) }
@@ -143,6 +145,11 @@ fun SimCleanScreen() {
         rawBlacklist = StatusBarManager.getRawBlacklist(context)
         shizukuInstalled = StatusBarManager.isShizukuInstalled(context)
         shizukuRunning = StatusBarManager.isShizukuRunning()
+        if (shizukuRunning && StatusBarManager.hasShizukuPermission()) {
+            StatusBarManager.loadSimsViaShizuku(context) { sims ->
+                simList = sims
+            }
+        }
         try {
             TileService.requestListeningState(
                 context,
@@ -592,6 +599,97 @@ fun SimCleanScreen() {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            // Individual SIM Control (Choose which SIM to hide/disable)
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ),
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.SimCard,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Individual SIM Control (SIM 1 / SIM 2)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = "Turn a specific SIM off to hide only its icon while keeping the other SIM visible. Calls/texts on a turned-off SIM are paused until you turn it back on.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (!shizukuRunning || !StatusBarManager.hasShizukuPermission()) {
+                        Text(
+                            text = "Start & authorize Shizuku to control individual SIMs.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    } else if (simList.isEmpty()) {
+                        Text(
+                            text = "Loading SIMs from system...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        simList.forEachIndexed { index, sim ->
+                            val slotLabel = if (sim.slotIndex >= 0) "SIM ${sim.slotIndex + 1}" else "eSIM"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = "$slotLabel · ${sim.displayName}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = if (sim.isEnabled) "Active & visible" else "Off & hidden",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = sim.isEnabled,
+                                    enabled = simTogglingId == null,
+                                    onCheckedChange = { enable ->
+                                        simTogglingId = sim.subId
+                                        StatusBarManager.setSimEnabledViaShizuku(
+                                            context,
+                                            sim.subId,
+                                            enable
+                                        ) { ok, msg ->
+                                            simTogglingId = null
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            if (ok) refreshState()
+                                        }
+                                    }
+                                )
+                            }
+                            if (index < simList.lastIndex) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
