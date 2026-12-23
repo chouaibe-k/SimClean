@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">SimClean</string>
+    <string name="tile_label">Hide Dual SIM</string>
+</resources>
