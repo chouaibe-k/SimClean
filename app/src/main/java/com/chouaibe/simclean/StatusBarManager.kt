@@ -77,6 +77,11 @@ object StatusBarManager {
             key = "wifi",
             title = "Wi-Fi Icon",
             description = "Hides the Wi-Fi signal icon"
+        ),
+        StatusBarSlot(
+            key = "rotate",
+            title = "Rotation Lock / Phone Icon",
+            description = "Hides the vertical phone / portrait lock icon"
         )
     )
 

@@ -196,7 +196,17 @@ fun SimCleanScreen() {
     }
 
     LaunchedEffect(Unit) {
-        updateInfo = AppUpdater.checkForUpdate()
+        val info = AppUpdater.checkForUpdate()
+        updateInfo = info
+        if (info != null &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls())
+        ) {
+            isDownloadingUpdate = true
+            AppUpdater.downloadAndInstall(context, info) { progress ->
+                downloadProgress = progress
+            }
+            isDownloadingUpdate = false
+        }
     }
 
     val adbCommand = "adb shell pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS"
